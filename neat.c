@@ -1,0 +1,805 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <math.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <time.h>
+#include "../../raylib-master/src/raylib.h"
+
+#define MAX_GENES         100
+#define POPULATION_SIZE   150
+#define POPULATION_SIZE_1 (POPULATION_SIZE+1)
+#define MAX_GENERATIONS   300
+#define MAX_NODE_ID       200
+#define ALLOW_CYCLES      false
+#define CROSSOVER_PROB    0.75
+#define INTER_MATE_PROB   0.001
+#define ADD_NODE_PROB     0.03
+#define ADD_CONN_PROB     0.05
+#define MUTATE_W_PROB     0.8
+#define PERTURB_W_PROB    0.9
+#define DISABLE_PROB      0.75
+#define WEIGHT_CLAMP      4
+#define SPECIES_THRES     3
+#define ALLOW_SPECIATION  true
+#define SEEDS             100
+#define SEED_BIAS         400
+
+typedef struct {
+  uint8_t nodeId;
+  bool wasUsedAsOutput: 1; 
+  bool wasActivated: 1; 
+  enum { INPUT, OUTPUT, HIDDEN } type;
+  float value;
+} NodeGene;
+
+typedef struct {
+  uint8_t inNodeId;
+  uint8_t outNodeId;
+  float weight;
+  bool expressed: 1;
+  uint16_t innovationNum: 15;
+} ConnectionGene;
+
+typedef struct {
+  ConnectionGene connections[MAX_GENES];
+  NodeGene nodes[MAX_GENES];
+  uint8_t nodesSize;
+  uint8_t connectionsSize;
+  uint16_t id;
+  uint16_t species;
+  float rawFitness;
+  float outputs[4];
+} Genome;
+
+uint16_t g_nextFreeNodeId;
+uint16_t g_nextInnovationNum;
+uint16_t g_innovationNumTable[MAX_NODE_ID][MAX_NODE_ID];
+uint16_t g_splitTable[MAX_NODE_ID][MAX_NODE_ID];
+const short g_inputs[4][2] = {{0,0}, {1,0}, {0,1}, {1,1}};
+const short g_outputs[4] = {0,1,1,0};
+Genome g_bots[POPULATION_SIZE];
+Genome g_children[POPULATION_SIZE];
+Genome g_representatives[POPULATION_SIZE];
+uint16_t g_speciesSizes[POPULATION_SIZE];
+float g_speciesFitness[POPULATION_SIZE];
+struct {float highestFitness; uint16_t lastGenRecorded;} g_speciesHighestRecord[POPULATION_SIZE];
+const float g_coeffecients[2] = {1, 0.4};
+
+float getNewWeight() { return (GetRandomValue(0, 40000) / 10000.0f)-2;}
+float perturbWeight(float w) { return w+(GetRandomValue(0, 50000) / 10000.0f)-2.5; }
+
+void addConnection(Genome *genomeP, uint8_t inNodeId, uint8_t outNodeId, float w) {
+  if (genomeP->connectionsSize >= MAX_GENES) return;
+
+  if (g_innovationNumTable[inNodeId][outNodeId] == 0) {
+    g_innovationNumTable[inNodeId][outNodeId] = g_nextInnovationNum;
+    g_nextInnovationNum += 1;
+  }
+
+  ConnectionGene newConnGene = (ConnectionGene) {inNodeId, outNodeId, w, true, g_innovationNumTable[inNodeId][outNodeId]};
+  genomeP->connectionsSize += 1;
+
+  bool shiftingAhead = false;
+  ConnectionGene tempConnGene, tempConnGene2;
+  for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+    if (shiftingAhead) {
+      tempConnGene2 = genomeP->connections[i];
+      genomeP->connections[i] = tempConnGene;
+      tempConnGene = tempConnGene2;
+    }
+    else if (outNodeId == genomeP->connections[i].inNodeId) {
+      tempConnGene = genomeP->connections[i];
+      genomeP->connections[i] = newConnGene;
+      shiftingAhead = true;
+    }
+  }
+  if (!shiftingAhead) genomeP->connections[genomeP->connectionsSize-1] = newConnGene;
+}
+
+void possiblyAddConnection(Genome *genomeP) {
+  NodeGene *inNode;
+  NodeGene *outNode;
+
+  bool connExists = true;
+  bool hasCycle = true;
+  uint8_t counter = 0;
+  while (connExists || (!ALLOW_CYCLES && hasCycle)) {
+    inNode = &(genomeP->nodes[GetRandomValue(0, genomeP->nodesSize-1)]);
+    while (inNode->type == OUTPUT) inNode = &(genomeP->nodes[GetRandomValue(0, genomeP->nodesSize-1)]);
+    outNode = inNode;
+    while ((outNode->nodeId == inNode->nodeId) || (outNode->type == INPUT)) {
+      outNode = &(genomeP->nodes[GetRandomValue(0, genomeP->nodesSize-1)]); // make outNode that is not inNode
+    }
+
+    connExists = false;
+    for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+      ConnectionGene curConnGene = genomeP->connections[i];
+      if ((curConnGene.inNodeId == inNode->nodeId) && (curConnGene.outNodeId == outNode->nodeId)) {
+        connExists = true;
+        break;
+      }
+    }
+
+    if (!connExists && !ALLOW_CYCLES) {
+      hasCycle = false;
+      uint8_t firstIdxWithOutNodeAsIn = genomeP->connectionsSize;
+      for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+        if (outNode->nodeId == genomeP->connections[i].inNodeId) {
+          firstIdxWithOutNodeAsIn = i;
+          break;
+        }
+      }
+      uint8_t lastIdxWithInNodeAsOut = 0;
+      for (uint8_t i = genomeP->connectionsSize-1; i > 0; i--) {
+        if (inNode->nodeId == genomeP->connections[i].outNodeId) {
+          lastIdxWithInNodeAsOut = i;
+          break;
+        }
+      }
+      if (firstIdxWithOutNodeAsIn<=lastIdxWithInNodeAsOut) hasCycle = true;
+    }
+
+
+    counter += 1;
+    if (counter > 100) return;
+  } 
+
+  addConnection(genomeP, inNode->nodeId, outNode->nodeId, getNewWeight());
+}
+
+void addNode(Genome *genomeP) {
+  if (g_nextFreeNodeId >= MAX_NODE_ID) return;
+  if (genomeP->nodesSize >= MAX_GENES) return;
+  if (genomeP->connectionsSize > MAX_GENES-2) return;
+
+  // In the add node mutation, an existing connection is split and the new node placed where the old connection used to be. The old connection is disabled and two new connections are added to the genome. The new connection leading into the new node receives a weight of 1, and the new connection leading out receives the same weight as the old connection. 
+
+  uint8_t counterForNode = 0; // for not getting stuck in a loop
+  uint8_t validNodeFound = false;
+  ConnectionGene *connToReplace;
+  uint8_t inNodeId, outNodeId;
+  NodeGene *newNode;
+  while(!validNodeFound) {      
+    connToReplace = &(genomeP->connections[GetRandomValue(0, genomeP->connectionsSize-1)]);
+    uint8_t counterForConn = 0;
+    // make sure its an enabled connection being replaced
+    while (!(connToReplace->expressed)) {
+      counterForConn += 1;
+      connToReplace = &(genomeP->connections[GetRandomValue(0, genomeP->connectionsSize-1)]);
+      if (counterForConn > 100) return;
+    }
+    inNodeId = connToReplace->inNodeId;
+    outNodeId = connToReplace->outNodeId;
+
+    newNode = &(genomeP->nodes[genomeP->nodesSize]);
+    newNode->type = HIDDEN;
+    newNode->value = 0;
+    newNode->wasActivated = false;
+    validNodeFound = true;
+    if (g_splitTable[inNodeId][outNodeId] == 0) {
+      newNode->nodeId = g_nextFreeNodeId;
+      g_splitTable[inNodeId][outNodeId] = g_nextFreeNodeId;
+      g_nextFreeNodeId += 1;
+    }
+    else {
+      newNode->nodeId = g_splitTable[inNodeId][outNodeId];
+      // make sure this genome doesnt already have this node id
+      for (uint8_t n = 0; n < genomeP->nodesSize; n++) {
+        if (genomeP->nodes[n].nodeId == newNode->nodeId) {
+          counterForNode++;
+          validNodeFound = false;
+        }
+      }
+    }
+    if (counterForNode > genomeP->nodesSize) return;
+  }
+  
+  connToReplace->expressed = false;
+  genomeP->nodesSize += 1;
+
+  addConnection(genomeP, newNode->nodeId, outNodeId, connToReplace->weight);
+  addConnection(genomeP, inNodeId, newNode->nodeId, 1);
+}
+
+float activationFunc(float x) { return 1.0 / (1.0 + exp(-4.9*x)); }
+
+NodeGene *getNodeP(Genome *genomeP, uint8_t id){
+  for (uint8_t i = 0; i < genomeP->nodesSize; i++) {
+    if (genomeP->nodes[i].nodeId == id) return &(genomeP->nodes[i]);
+  }
+  return NULL;
+}
+
+float feedForward(Genome *b) {
+  for (uint8_t i = 0; i < b->nodesSize; i++) b->nodes[i].wasUsedAsOutput = false;
+
+  for (uint8_t i = 0; i < b->connectionsSize; i++) {
+    ConnectionGene curConnGene = b->connections[i];
+    if (!curConnGene.expressed) continue;
+    NodeGene *inNode = getNodeP(b, curConnGene.inNodeId);
+    NodeGene *outNode = getNodeP(b, curConnGene.outNodeId);
+    if (!(outNode->wasUsedAsOutput)) {
+      outNode->value = 0;
+      outNode->wasUsedAsOutput = true;
+      outNode->wasActivated = false;
+    }
+    if ((inNode->type != INPUT) && !(inNode->wasActivated)) {
+      inNode->value = activationFunc(inNode->value);
+      inNode->wasActivated = true;
+    }
+    outNode->value += (inNode->value * curConnGene.weight);
+  }
+
+  return activationFunc(b->nodes[3].value);
+}
+
+void clone(Genome *b, Genome *original) {
+  for (uint8_t i = 0; i < original->nodesSize; i++) b->nodes[i] = original->nodes[i];
+  b->nodesSize = original->nodesSize;
+
+  for (uint8_t i = 0; i < original->connectionsSize; i++) b->connections[i] = original->connections[i];
+  b->connectionsSize = original->connectionsSize;
+
+  b->species = original->species;
+}
+
+void selectRepresentatives() {
+  for (uint16_t r=0; r<POPULATION_SIZE; r++) {
+    g_representatives[r] = (Genome) {0}; 
+    g_representatives[r].id = POPULATION_SIZE_1; // non-existent representative
+  }
+  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
+    if (g_speciesSizes[i] == 0) continue;
+    uint16_t rIdx = GetRandomValue(0, g_speciesSizes[i]-1);
+    Genome *representative;
+    uint16_t counter = 0;
+    for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+      if (g_bots[b].species != i) continue;
+      if (counter != rIdx) {
+        counter++;
+        continue;
+      }
+      representative = &(g_bots[b]);
+      break;
+    }
+    clone(&(g_representatives[i]), representative);
+    g_representatives[i].id = representative->id;
+    g_representatives[i].species = i;
+  }
+}
+
+void initFirstGeneration() {
+  for (uint8_t n1 = 0; n1 < MAX_NODE_ID; n1++) {
+    for (uint8_t n2 = 0; n2 < MAX_NODE_ID; n2++) {
+      g_innovationNumTable[n1][n2] = 0;
+      g_splitTable[n1][n2] = 0;
+    }
+  }
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+    g_bots[b].species = 0;
+    g_children[b].species = 0;
+  }
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+    g_speciesSizes[s] = 0;
+    g_speciesHighestRecord[s].highestFitness = 0;
+  }
+  g_speciesSizes[0] = POPULATION_SIZE;
+
+  g_nextInnovationNum = 1;
+
+  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
+    for (uint8_t n = 0; n < MAX_GENES; n++) {
+      g_bots[i].nodes[n].wasActivated = false;
+      g_bots[i].nodes[n].value = 0;
+      g_bots[i].connections[n].expressed = false;
+    }
+
+    g_bots[i].id = i;
+    g_children[i].id = i;
+
+    g_bots[i].nodes[0].type = INPUT;
+    g_bots[i].nodes[0].nodeId = 0;
+
+    g_bots[i].nodes[1].type = INPUT;
+    g_bots[i].nodes[1].nodeId = 1;
+    
+    g_bots[i].nodes[2].type = INPUT;
+    g_bots[i].nodes[2].nodeId = 2;
+    g_bots[i].nodes[2].value = 1; // bias
+    
+    g_bots[i].nodes[3].type = OUTPUT;
+    g_bots[i].nodes[3].nodeId = 3;
+
+    g_bots[i].nodesSize = 4;
+    g_bots[i].connectionsSize = 0;
+
+    addConnection(&(g_bots[i]), 0, 3, getNewWeight());
+    addConnection(&(g_bots[i]), 1, 3, getNewWeight());
+    addConnection(&(g_bots[i]), 2, 3, getNewWeight());
+  }
+  g_nextFreeNodeId = 4;
+
+  selectRepresentatives();
+} 
+
+float getRandomPercent() { return GetRandomValue(0, 10000) / 10000.0f; }
+
+void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
+  // In composing the offspring, genes are randomly chosen from either parent at matching genes, whereas all excess or disjoint genes are always included from the more fit parent.
+  // For my implementation, I will use the best as base, and then maybe take from secondBest
+  clone(currentBot, bestBot);
+
+  for (uint8_t i = 0; i < currentBot->connectionsSize; i++) {
+    bool sameConnExists = false;
+    uint8_t j = 0;
+    for (j = 0; j < secondBestBot->connectionsSize; j++) {
+      if (currentBot->connections[i].innovationNum == secondBestBot->connections[j].innovationNum) {
+        sameConnExists = true;
+        break;
+      }
+    }
+
+    if (sameConnExists) {
+      if (GetRandomValue(0,1)) currentBot->connections[i].weight = secondBestBot->connections[j].weight;
+      // There was a 75% chance that an inherited gene was disabled if it was disabled in either parent.
+      if (
+        ((!bestBot->connections[i].expressed) || (!secondBestBot->connections[j].expressed)) && 
+        (getRandomPercent() < DISABLE_PROB)
+      ) currentBot->connections[i].expressed = false;
+      else currentBot->connections[i].expressed = true;
+    }
+  }
+}
+
+void mutate(Genome *b) {
+  if (getRandomPercent() < MUTATE_W_PROB) {
+    for (uint8_t i = 0; i < b->connectionsSize; i++) {
+      // There was an 80% chance of a genome having its connection weights mutated, in which case each weight had a 90% chance of being uniformly perturbed and a 10% chance of being assigned a new random value.
+      if (getRandomPercent() < PERTURB_W_PROB) b->connections[i].weight = perturbWeight(b->connections[i].weight);
+      else b->connections[i].weight = getNewWeight();
+      if (b->connections[i].weight > WEIGHT_CLAMP) b->connections[i].weight = WEIGHT_CLAMP;
+      else if (b->connections[i].weight < -WEIGHT_CLAMP) b->connections[i].weight = -WEIGHT_CLAMP;
+    }
+  }
+
+  // In smaller populations, the probability of adding a new node was 0.03 and the probability of a new link mutation was 0.05. 
+  // In the larger population, the probability of adding a new link was 0.3
+  if (getRandomPercent() < ADD_NODE_PROB) addNode(b);
+  if (getRandomPercent() < ADD_CONN_PROB) possiblyAddConnection(b);
+}
+
+void selectBestOrdered(uint16_t speciesNum, uint16_t bestOrder[POPULATION_SIZE]) {
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = UINT16_MAX; 
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+    if (g_bots[b].species != speciesNum) continue;
+    for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
+      if (bestOrder[i] == UINT16_MAX) {
+        bestOrder[i] = b;
+        break;
+      }
+      else if (g_bots[b].rawFitness > g_bots[bestOrder[i]].rawFitness) {
+        for (uint16_t j = POPULATION_SIZE-2; j > i; j--) bestOrder[j] = bestOrder[j-1];
+        bestOrder[i] = b;
+        break;
+      }
+    }
+  }
+}
+
+uint16_t selectParent(uint16_t bestOrder[POPULATION_SIZE], uint16_t excludeOutput) {
+  float size = 0;
+  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
+    if (bestOrder[i] == UINT16_MAX) break;
+    size++;
+  }
+
+  uint16_t o = GetRandomValue(0, floor(size*0.4));
+  if (bestOrder[o] == excludeOutput) {
+    if (o > 0) o -= 1;
+    else o += 1;
+  }
+
+  assert(bestOrder[o] != UINT16_MAX);
+
+  return bestOrder[o];
+}
+
+bool makeNextGen(uint16_t g, bool allowPrint) {
+  uint16_t numOfSpecies = 0;
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+    if (g_speciesSizes[s] == 0) continue;
+    numOfSpecies += 1;
+  }
+
+  float totalFitness = 0;
+  uint16_t bestOrder[POPULATION_SIZE] = {0};
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+    if (g_speciesSizes[s] == 0) continue;
+    selectBestOrdered(s, bestOrder);
+    assert(bestOrder[0] != UINT16_MAX);
+    assert(s == g_bots[bestOrder[0]].species);
+    if (g_bots[bestOrder[0]].rawFitness > g_speciesHighestRecord[s].highestFitness) {
+      g_speciesHighestRecord[s].highestFitness = g_bots[bestOrder[0]].rawFitness;
+      g_speciesHighestRecord[s].lastGenRecorded = g;
+    }
+    else if ((g-g_speciesHighestRecord[s].lastGenRecorded) > 15) {
+      if (numOfSpecies > 1) {
+        g_speciesHighestRecord[s].highestFitness = 0;
+        g_speciesSizes[s] = 0;
+        numOfSpecies -= 1;
+        continue;
+      }
+      else {
+        initFirstGeneration();
+        return true;
+      }
+    }
+    totalFitness += g_speciesFitness[s];
+  }
+
+  assert(numOfSpecies > 0);
+
+  float proportions[POPULATION_SIZE] = {0};
+  float largestFraction = -1;
+  uint16_t largestFractionSpecies = 0;
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+    if (g_speciesSizes[s] == 0) continue;
+    float num = (g_speciesFitness[s]*POPULATION_SIZE)/totalFitness;
+    proportions[s] = (float) floor(num);
+    float frac = num - proportions[s];
+    if (frac > largestFraction) {
+      largestFraction = frac;
+      largestFractionSpecies = s;
+    }
+  }
+
+  uint16_t currentSpecies = 0;
+  uint16_t childIdx = 0;
+  bool bestCloned = false; 
+  selectBestOrdered(currentSpecies, bestOrder);
+  while ((currentSpecies < POPULATION_SIZE) && (childIdx < POPULATION_SIZE)) {
+    if (proportions[currentSpecies] <= 0) {
+      currentSpecies++;
+      bestCloned = false;
+      if ((currentSpecies < POPULATION_SIZE) && (proportions[currentSpecies] > 0)) selectBestOrdered(currentSpecies, bestOrder);
+      continue;
+    }
+
+    // clone best if more than 5 members
+    if ((g_speciesSizes[currentSpecies] > 5) && !bestCloned) {
+      clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
+      if (allowPrint) printf("[%d] %d -> %d (cloned)\n", currentSpecies, bestOrder[0], childIdx);
+      proportions[currentSpecies] -= 1;
+      childIdx += 1;
+      bestCloned = true;
+      continue;
+    }
+
+    // incase one member has many offsprings
+    if (bestOrder[1] == UINT16_MAX) {
+      clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
+      mutate(&(g_children[childIdx]));
+      if (allowPrint) printf("[%d] %d -> %d (mutated)\n", currentSpecies, bestOrder[0], childIdx);
+      proportions[currentSpecies] -= 1;
+      childIdx += 1;
+      continue;
+    }
+
+    uint16_t parent1 = selectParent(bestOrder, UINT16_MAX);
+    uint16_t parent2 = selectParent(bestOrder, parent1);
+    if (g_bots[parent2].rawFitness > g_bots[parent1].rawFitness) {
+      uint16_t temp = parent1;
+      parent1 = parent2;
+      parent2 = temp;
+    }
+
+    // In each generation, 25% of offspring resulted from mutation without crossover.
+    if (getRandomPercent() < CROSSOVER_PROB) crossover(&(g_children[childIdx]), &(g_bots[parent1]), &(g_bots[parent2]));
+    else clone(&(g_children[childIdx]), &(g_bots[parent1]));
+    mutate(&(g_children[childIdx]));
+    if (allowPrint) printf("[%d] (%d, %d) -> %d\n", currentSpecies, parent1, parent2, childIdx);
+
+    proportions[currentSpecies] -= 1;
+    childIdx += 1;
+  }
+
+  if (childIdx < POPULATION_SIZE) {
+    assert(largestFraction >= 0);
+    selectBestOrdered(largestFractionSpecies, bestOrder);
+    while (childIdx < POPULATION_SIZE) {
+      // incase one member
+      if (bestOrder[1] == UINT16_MAX) {
+        clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
+        mutate(&(g_children[childIdx]));
+        if (allowPrint) printf("[%d] %d -> %d (mutated)\n", largestFractionSpecies, bestOrder[0], childIdx);
+      }
+      else {
+        // In each generation, 25% of offspring resulted from mutation without crossover.
+        if (getRandomPercent() < CROSSOVER_PROB) crossover(&(g_children[childIdx]), &(g_bots[bestOrder[0]]), &(g_bots[bestOrder[1]]));
+        else clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
+        mutate(&(g_children[childIdx]));
+        if (allowPrint) printf("[%d] (%d, %d) -> %d\n", largestFractionSpecies, bestOrder[0], bestOrder[1], childIdx);
+      }
+      childIdx += 1;
+    }
+  }
+
+  if (numOfSpecies >= 2) {
+    for (uint16_t c = 0; c < POPULATION_SIZE; c++) {
+      if (getRandomPercent() < INTER_MATE_PROB) {
+        // get random valid species
+        uint16_t r = GetRandomValue(0,numOfSpecies-1);
+        uint16_t selectedSpecies = 0;
+        for (uint16_t s=0; s<POPULATION_SIZE; s++) {
+          if (g_speciesSizes[s] == 0) continue;
+          if (r==0) selectedSpecies=s;
+          r--;
+        }
+
+        // get best from that species
+        uint16_t randomSpeciesBest = UINT16_MAX;
+        for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+          if (
+            (g_bots[b].species == selectedSpecies) && 
+            ((randomSpeciesBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
+          ) randomSpeciesBest = b;
+        }
+
+        // get best from childs species
+        uint16_t childSpeciesBest = UINT16_MAX;
+        for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+          if (
+            (g_bots[b].species == g_children[c].species) && 
+            ((childSpeciesBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
+          ) childSpeciesBest = b;
+        }
+
+        uint16_t better = randomSpeciesBest;
+        uint16_t worse = childSpeciesBest;
+        if (g_bots[childSpeciesBest].rawFitness > g_bots[randomSpeciesBest].rawFitness) {
+          better = childSpeciesBest;
+          worse = randomSpeciesBest; 
+        }
+        crossover(&(g_children[c]), &(g_bots[better]), &(g_bots[worse]));
+        if (allowPrint) printf("(%d, %d) -> %d (inter)\n", better, worse, c);
+      }
+    }
+  }
+
+  return false;
+}
+
+float computeDistance(Genome *b1, Genome *b2) {
+  // I'm using a different eqution from NEAT
+  // c0 * M/N + c1 * W
+  // where N is the number of connection genes in the larger parent
+  // W is the weight difference
+  // M is the mismatched genes
+
+  Genome *moreConnGenome; 
+  Genome *lessConnGenome;
+  if (b1->connectionsSize > b2->connectionsSize) {
+    moreConnGenome = b1;
+    lessConnGenome = b2;
+  }
+  else {
+    moreConnGenome = b2;
+    lessConnGenome = b1;
+  }
+
+  uint8_t N = moreConnGenome->connectionsSize;
+  if (lessConnGenome->connectionsSize < 20) N = 1;
+
+  int totalMatches = 0;
+  float totalWeightDiff = 0;
+  for (uint8_t m = 0; m < moreConnGenome->connectionsSize; m++) {
+    bool match = false;
+    uint8_t l;
+    for (l = 0; l < lessConnGenome->connectionsSize; l++) {
+      if (moreConnGenome->connections[m].innovationNum == lessConnGenome->connections[l].innovationNum) {
+        match = true;
+        break;
+      }
+    }
+    if (match) {
+      totalMatches += 1;
+      float weightDiff = moreConnGenome->connections[m].weight - lessConnGenome->connections[l].weight;
+      if (weightDiff < 0) weightDiff *= -1;
+      totalWeightDiff += weightDiff;
+    }
+  }
+
+  float M = (lessConnGenome->connectionsSize-totalMatches)+(moreConnGenome->connectionsSize-totalMatches);
+  float avgWeightDiff = totalMatches ? totalWeightDiff/totalMatches : 0;
+  return (g_coeffecients[0]*(M/N))+(g_coeffecients[1]*avgWeightDiff);
+}
+
+void speciate() {
+  if (!ALLOW_SPECIATION) {
+    for (uint16_t b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
+    return;
+  }
+
+  for (uint16_t i=0; i<POPULATION_SIZE; i++) {
+    g_speciesSizes[i] = 0;
+    g_children[i].species = POPULATION_SIZE_1; // non-existent species
+  }
+  for (uint16_t s=0; s<POPULATION_SIZE; s++) {
+    if (g_representatives[s].id == POPULATION_SIZE_1) continue;
+    for (uint16_t b=0; b<POPULATION_SIZE; b++) {
+      if (g_children[b].species != POPULATION_SIZE_1) continue;
+      float distance = computeDistance(&(g_representatives[s]), &(g_children[b]));
+      if (distance < SPECIES_THRES) {
+        g_children[b].species = s;
+        g_speciesSizes[s] += 1;
+      }
+    }
+  }
+
+  for (uint16_t b=0; b<POPULATION_SIZE; b++) {
+    if (g_children[b].species != POPULATION_SIZE_1) continue;
+    uint16_t unusedSpecies=0;
+    while (g_speciesSizes[unusedSpecies]>0) unusedSpecies++;
+    g_children[b].species = unusedSpecies;
+    g_speciesSizes[unusedSpecies] += 1;
+    // see if rest of the unslotted children can come here
+    for (uint16_t j=b+1; j<POPULATION_SIZE; j++) {
+      if (g_children[j].species != POPULATION_SIZE_1) continue;
+      float distance = computeDistance(&(g_children[b]), &(g_children[j]));
+      if (distance < SPECIES_THRES) {
+        g_children[j].species = unusedSpecies;
+        g_speciesSizes[unusedSpecies] += 1;
+      }
+    }
+  }
+
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) if (g_speciesSizes[s] == 0) g_speciesHighestRecord[s].highestFitness = 0; 
+
+  selectRepresentatives();
+}
+
+void printGenInfo() {
+  uint16_t overallBest = UINT16_MAX;
+  uint16_t overallSecondBest = UINT16_MAX;
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++){
+    if ((overallBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[overallBest].rawFitness)) {
+      overallSecondBest = overallBest;
+      overallBest = b;
+    }
+    else if ((overallSecondBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[overallSecondBest].rawFitness)) overallSecondBest = b;
+  }
+
+  printf(
+    "overallBest: %d, overallSecondBest: %d, g_nextFreeNodeId: %d, g_nextInnovationNum: %d\n\n", 
+    overallBest, overallSecondBest, g_nextFreeNodeId, g_nextInnovationNum
+  );
+
+  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+    uint16_t bestHolders[POPULATION_SIZE] = {0};
+    selectBestOrdered(s, bestHolders);
+    if (g_speciesSizes[s] == 0) continue; 
+    printf("Species %d size: %d ", s, g_speciesSizes[s]);
+    printf("representative: %d ", g_representatives[s].id);
+    printf("best: (%d, %d) ", bestHolders[0], bestHolders[1]);
+    printf("fitness: %.3f ", g_speciesFitness[s]);
+    printf("\n");
+  }
+  
+  printf("\n");
+  
+
+  for (uint16_t b = 0; b < POPULATION_SIZE; b++){
+    printf("Bot %d: ", b);
+    for (uint8_t i = 0; i < 4; i++) {
+      printf("%.3f ", g_bots[b].outputs[i]);
+    }
+    printf("\n");
+    for (uint8_t i = 0; i < g_bots[b].connectionsSize; i++) {
+      printf("%3d -> %3d      |", g_bots[b].connections[i].inNodeId, g_bots[b].connections[i].outNodeId);
+    }
+    printf("\n");
+    for (uint8_t i = 0; i < g_bots[b].connectionsSize; i++) {
+      printf("%3d, %3d, %5.2f |", g_bots[b].connections[i].innovationNum, g_bots[b].connections[i].expressed, g_bots[b].connections[i].weight);
+    }
+    float adjustedFitness = g_bots[b].rawFitness/g_speciesSizes[g_bots[b].species];
+    printf("\nSpecies: %d\tFitness: %.3f\tAdjustedFitness: %.3f\n\n", g_bots[b].species, g_bots[b].rawFitness, adjustedFitness);
+  }
+}
+
+uint16_t runNeat(uint8_t seed, uint8_t seedToPrint, uint8_t totalNodes[SEEDS], uint8_t totalConn[SEEDS][2]) {
+  SetRandomSeed(seed+SEED_BIAS);
+
+  initFirstGeneration();
+
+  char fileName[100];
+  uint16_t firstPass = UINT16_MAX;
+  bool allowPrint = (seed == seedToPrint);
+  for (uint16_t g = 0; g < MAX_GENERATIONS; g++) {
+    if (allowPrint) {
+      snprintf(fileName, 100, "./neat/gen_%d.txt", g);
+      freopen(fileName, "w", stdout);
+      printf("Seed: %d\tGeneration: %d\n\n", seed, g);
+    }
+    for (uint16_t s = 0; s < POPULATION_SIZE; s++) g_speciesFitness[s] = 0;
+    for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+      float loss = 0;
+      bool possiblePass = true;
+      for (uint8_t i=0; i<4; i++) {
+        g_bots[b].nodes[0].value = g_inputs[i][0];
+        g_bots[b].nodes[1].value = g_inputs[i][1];
+        float output = feedForward(&(g_bots[b]));
+        float diff = (g_outputs[i] - output);
+        float absDiff = (diff < 0) ? -diff : diff;
+        if (absDiff > 0.5) possiblePass = false;
+        loss += absDiff;
+        g_bots[b].outputs[i] = output;
+      }
+      g_bots[b].rawFitness = (4-loss)*(4-loss);
+      if (possiblePass) firstPass = b;
+      float adjustedFitness = g_bots[b].rawFitness/g_speciesSizes[g_bots[b].species];
+      g_speciesFitness[g_bots[b].species] += adjustedFitness;
+    }
+
+    if (allowPrint) printGenInfo();
+
+    if (firstPass != UINT16_MAX) {
+      totalNodes[seed] = g_bots[firstPass].nodesSize;
+      totalConn[seed][1] = g_bots[firstPass].connectionsSize;
+      totalConn[seed][0] = 0;
+      for (uint8_t c = 0; c < g_bots[firstPass].connectionsSize; c++) {
+        if (g_bots[firstPass].connections[c].expressed) totalConn[seed][0]++;
+      }
+      return g;
+    }
+
+    if (g < MAX_GENERATIONS-1) {
+      bool gotReset = makeNextGen(g, allowPrint);
+      if (!gotReset) speciate();
+    }
+  }
+
+  return UINT16_MAX;
+}
+
+int main(int argc, char *argv[]) {
+  uint8_t seedToPrint = 99;
+  if (argc >= 2) seedToPrint = atoi(argv[1]);
+
+  uint16_t passes[SEEDS] = {0};
+  uint8_t totalNodes[SEEDS] = {0};
+  uint8_t totalConn[SEEDS][2] = {0};
+  uint8_t totalPasses = 0;
+  for (uint8_t seed = 0; seed < SEEDS; seed++) {
+    passes[seed] = runNeat(seed, seedToPrint, totalNodes, totalConn);
+    if (passes[seed] != UINT16_MAX) totalPasses +=1;
+  }
+  
+  freopen("./neat/result.txt", "w", stdout);
+  printf("Max Generation: %d\n\n", MAX_GENERATIONS);
+  float avgGen = 0;
+  float avgNodes = 0;
+  float avgActiveConns = 0;
+  float avgConns = 0;
+  for (uint8_t s = 0; s < SEEDS; s++) if (passes[s] != UINT16_MAX) {
+    printf(
+      "[seed %d]\t\tlastGen: %d\t\ttotalNodes: %d\t\ttotalConns: %d/%d\n", 
+      s, passes[s], totalNodes[s], totalConn[s][0], totalConn[s][1]
+    );
+    avgGen += passes[s];
+    avgNodes += totalNodes[s];
+    avgActiveConns += totalConn[s][0];
+    avgConns += totalConn[s][1];
+  }
+  avgGen /= totalPasses;
+  avgNodes /= totalPasses;
+  avgActiveConns /= totalPasses;
+  avgConns /= totalPasses;
+  printf(
+    "\nTotal passes: %d/%d\tavgGens: %.1f\tavgNodes: %.1f\tavgActiveConns: %.1f\tavgConns: %.1f", 
+    totalPasses, SEEDS, avgGen, avgNodes, avgActiveConns, avgConns
+  );
+
+  return 0;
+} 
