@@ -112,6 +112,8 @@ void possiblyAddConnection(Genome *genomeP) {
       outNode = &(genomeP->nodes[GetRandomValue(0, genomeP->nodesSize-1)]); // make outNode that is not inNode
     }
 
+    if (genomeP->connectionsSize==0) break; 
+
     connExists = false;
     for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
       ConnectionGene curConnGene = genomeP->connections[i];
