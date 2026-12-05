@@ -153,6 +153,7 @@ void possiblyAddConnection(Genome *genomeP) {
 void addNode(Genome *genomeP) {
   if (g_nextFreeNodeId >= MAX_NODE_ID) return;
   if (genomeP->nodesSize >= MAX_GENES) return;
+  if (genomeP->connectionsSize == 0) return;
   if (genomeP->connectionsSize > MAX_GENES-2) return;
 
   // In the add node mutation, an existing connection is split and the new node placed where the old connection used to be. The old connection is disabled and two new connections are added to the genome. The new connection leading into the new node receives a weight of 1, and the new connection leading out receives the same weight as the old connection. 
