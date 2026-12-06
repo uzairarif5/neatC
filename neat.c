@@ -4,13 +4,15 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <time.h>
-#include "../../raylib-master/src/raylib.h"
+#include "../raylib-master/src/raylib.h"
 
-#define MAX_GENES         100
+#define MAX_NODE_ID       200
+#define MAX_CONNECTION_ID 1000
+#define TOTAL_INPUTS      3
+#define TOTAL_OUTPUTS      1
 #define POPULATION_SIZE   150
 #define POPULATION_SIZE_1 (POPULATION_SIZE+1)
 #define MAX_GENERATIONS   300
-#define MAX_NODE_ID       200
 #define ALLOW_CYCLES      false
 #define CROSSOVER_PROB    0.75
 #define INTER_MATE_PROB   0.001
@@ -25,8 +27,12 @@
 #define SEEDS             100
 #define SEED_BIAS         400
 
+typedef uint8_t NodeSizeType;
+typedef uint16_t ConnectionSizeType;
+typedef uint16_t InnovationNumType;
+typedef uint16_t PopulationSizeType;
 typedef struct {
-  uint8_t nodeId;
+  NodeSizeType nodeId;
   bool wasUsedAsOutput: 1; 
   bool wasActivated: 1; 
   enum { INPUT, OUTPUT, HIDDEN } type;
@@ -34,43 +40,43 @@ typedef struct {
 } NodeGene;
 
 typedef struct {
-  uint8_t inNodeId;
-  uint8_t outNodeId;
+  NodeSizeType inNodeId;
+  NodeSizeType outNodeId;
   float weight;
   bool expressed: 1;
   uint16_t innovationNum: 15;
 } ConnectionGene;
 
 typedef struct {
-  ConnectionGene connections[MAX_GENES];
-  NodeGene nodes[MAX_GENES];
-  uint8_t nodesSize;
-  uint8_t connectionsSize;
+  ConnectionGene connections[MAX_CONNECTION_ID];
+  NodeGene nodes[MAX_NODE_ID];
+  NodeSizeType nodesSize;
+  ConnectionSizeType connectionsSize;
   uint16_t id;
   uint16_t species;
   float rawFitness;
   float outputs[4];
 } Genome;
 
-uint16_t g_nextFreeNodeId;
-uint16_t g_nextInnovationNum;
-uint16_t g_innovationNumTable[MAX_NODE_ID][MAX_NODE_ID];
-uint16_t g_splitTable[MAX_NODE_ID][MAX_NODE_ID];
+NodeSizeType g_nextFreeNodeId;
+InnovationNumType g_nextInnovationNum;
+InnovationNumType g_innovationNumTable[MAX_NODE_ID][MAX_NODE_ID];
+InnovationNumType g_splitTable[MAX_NODE_ID][MAX_NODE_ID];
 const short g_inputs[4][2] = {{0,0}, {1,0}, {0,1}, {1,1}};
 const short g_outputs[4] = {0,1,1,0};
 Genome g_bots[POPULATION_SIZE];
 Genome g_children[POPULATION_SIZE];
 Genome g_representatives[POPULATION_SIZE];
-uint16_t g_speciesSizes[POPULATION_SIZE];
+PopulationSizeType g_speciesSizes[POPULATION_SIZE];
 float g_speciesFitness[POPULATION_SIZE];
 struct {float highestFitness; uint16_t lastGenRecorded;} g_speciesHighestRecord[POPULATION_SIZE];
 const float g_coeffecients[2] = {1, 0.4};
 
-float getNewWeight() { return (GetRandomValue(0, 40000) / 10000.0f)-2;}
+float getNewWeight() { return (GetRandomValue(0, WEIGHT_CLAMP * 10000) / 10000.0f)-(WEIGHT_CLAMP/2);}
 float perturbWeight(float w) { return w+(GetRandomValue(0, 50000) / 10000.0f)-2.5; }
 
-void addConnection(Genome *genomeP, uint8_t inNodeId, uint8_t outNodeId, float w) {
-  if (genomeP->connectionsSize >= MAX_GENES) return;
+void addConnection(Genome *genomeP, NodeSizeType inNodeId, NodeSizeType outNodeId, float w) {
+  if (genomeP->connectionsSize >= MAX_CONNECTION_ID) return;
 
   if (g_innovationNumTable[inNodeId][outNodeId] == 0) {
     g_innovationNumTable[inNodeId][outNodeId] = g_nextInnovationNum;
@@ -82,7 +88,7 @@ void addConnection(Genome *genomeP, uint8_t inNodeId, uint8_t outNodeId, float w
 
   bool shiftingAhead = false;
   ConnectionGene tempConnGene, tempConnGene2;
-  for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+  for (ConnectionSizeType i = 0; i < genomeP->connectionsSize; i++) {
     if (shiftingAhead) {
       tempConnGene2 = genomeP->connections[i];
       genomeP->connections[i] = tempConnGene;
@@ -115,7 +121,7 @@ void possiblyAddConnection(Genome *genomeP) {
     if (genomeP->connectionsSize==0) break; 
 
     connExists = false;
-    for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+    for (ConnectionSizeType i = 0; i < genomeP->connectionsSize; i++) {
       ConnectionGene curConnGene = genomeP->connections[i];
       if ((curConnGene.inNodeId == inNode->nodeId) && (curConnGene.outNodeId == outNode->nodeId)) {
         connExists = true;
@@ -125,15 +131,15 @@ void possiblyAddConnection(Genome *genomeP) {
 
     if (!connExists && !ALLOW_CYCLES) {
       hasCycle = false;
-      uint8_t firstIdxWithOutNodeAsIn = genomeP->connectionsSize;
-      for (uint8_t i = 0; i < genomeP->connectionsSize; i++) {
+      ConnectionSizeType firstIdxWithOutNodeAsIn = genomeP->connectionsSize;
+      for (ConnectionSizeType i = 0; i < genomeP->connectionsSize; i++) {
         if (outNode->nodeId == genomeP->connections[i].inNodeId) {
           firstIdxWithOutNodeAsIn = i;
           break;
         }
       }
-      uint8_t lastIdxWithInNodeAsOut = 0;
-      for (uint8_t i = genomeP->connectionsSize-1; i > 0; i--) {
+      ConnectionSizeType lastIdxWithInNodeAsOut = 0;
+      for (ConnectionSizeType i = genomeP->connectionsSize-1; i > 0; i--) {
         if (inNode->nodeId == genomeP->connections[i].outNodeId) {
           lastIdxWithInNodeAsOut = i;
           break;
@@ -152,16 +158,16 @@ void possiblyAddConnection(Genome *genomeP) {
 
 void addNode(Genome *genomeP) {
   if (g_nextFreeNodeId >= MAX_NODE_ID) return;
-  if (genomeP->nodesSize >= MAX_GENES) return;
+  if (genomeP->nodesSize >= MAX_NODE_ID) return;
   if (genomeP->connectionsSize == 0) return;
-  if (genomeP->connectionsSize > MAX_GENES-2) return;
+  if (genomeP->connectionsSize > MAX_CONNECTION_ID-2) return;
 
   // In the add node mutation, an existing connection is split and the new node placed where the old connection used to be. The old connection is disabled and two new connections are added to the genome. The new connection leading into the new node receives a weight of 1, and the new connection leading out receives the same weight as the old connection. 
 
-  uint8_t counterForNode = 0; // for not getting stuck in a loop
-  uint8_t validNodeFound = false;
+  NodeSizeType counterForNode = 0; // for not getting stuck in a loop
+  bool validNodeFound = false;
   ConnectionGene *connToReplace;
-  uint8_t inNodeId, outNodeId;
+  NodeSizeType inNodeId, outNodeId;
   NodeGene *newNode;
   while(!validNodeFound) {      
     connToReplace = &(genomeP->connections[GetRandomValue(0, genomeP->connectionsSize-1)]);
@@ -188,7 +194,7 @@ void addNode(Genome *genomeP) {
     else {
       newNode->nodeId = g_splitTable[inNodeId][outNodeId];
       // make sure this genome doesnt already have this node id
-      for (uint8_t n = 0; n < genomeP->nodesSize; n++) {
+      for (NodeSizeType n = 0; n < genomeP->nodesSize; n++) {
         if (genomeP->nodes[n].nodeId == newNode->nodeId) {
           counterForNode++;
           validNodeFound = false;
@@ -207,17 +213,19 @@ void addNode(Genome *genomeP) {
 
 float activationFunc(float x) { return 1.0 / (1.0 + exp(-4.9*x)); }
 
-NodeGene *getNodeP(Genome *genomeP, uint8_t id){
-  for (uint8_t i = 0; i < genomeP->nodesSize; i++) {
+NodeGene *getNodeP(Genome *genomeP, NodeSizeType id) {
+  static NodeSizeType nonHiddenNum = TOTAL_INPUTS+TOTAL_OUTPUTS;
+  if (id < nonHiddenNum) return &(genomeP->nodes[id]);
+  for (NodeSizeType i = nonHiddenNum; i < genomeP->nodesSize; i++) {
     if (genomeP->nodes[i].nodeId == id) return &(genomeP->nodes[i]);
   }
   return NULL;
 }
 
 float feedForward(Genome *b) {
-  for (uint8_t i = 0; i < b->nodesSize; i++) b->nodes[i].wasUsedAsOutput = false;
+  for (NodeSizeType i = 0; i < b->nodesSize; i++) b->nodes[i].wasUsedAsOutput = false;
 
-  for (uint8_t i = 0; i < b->connectionsSize; i++) {
+  for (ConnectionSizeType i = 0; i < b->connectionsSize; i++) {
     ConnectionGene curConnGene = b->connections[i];
     if (!curConnGene.expressed) continue;
     NodeGene *inNode = getNodeP(b, curConnGene.inNodeId);
@@ -238,26 +246,26 @@ float feedForward(Genome *b) {
 }
 
 void clone(Genome *b, Genome *original) {
-  for (uint8_t i = 0; i < original->nodesSize; i++) b->nodes[i] = original->nodes[i];
+  for (NodeSizeType i = 0; i < original->nodesSize; i++) b->nodes[i] = original->nodes[i];
   b->nodesSize = original->nodesSize;
 
-  for (uint8_t i = 0; i < original->connectionsSize; i++) b->connections[i] = original->connections[i];
+  for (ConnectionSizeType i = 0; i < original->connectionsSize; i++) b->connections[i] = original->connections[i];
   b->connectionsSize = original->connectionsSize;
 
   b->species = original->species;
 }
 
 void selectRepresentatives() {
-  for (uint16_t r=0; r<POPULATION_SIZE; r++) {
+  for (PopulationSizeType r=0; r<POPULATION_SIZE; r++) {
     g_representatives[r] = (Genome) {0}; 
     g_representatives[r].id = POPULATION_SIZE_1; // non-existent representative
   }
-  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
+  for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
     if (g_speciesSizes[i] == 0) continue;
-    uint16_t rIdx = GetRandomValue(0, g_speciesSizes[i]-1);
+    PopulationSizeType rIdx = GetRandomValue(0, g_speciesSizes[i]-1);
     Genome *representative;
-    uint16_t counter = 0;
-    for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+    PopulationSizeType counter = 0;
+    for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
       if (g_bots[b].species != i) continue;
       if (counter != rIdx) {
         counter++;
@@ -273,17 +281,17 @@ void selectRepresentatives() {
 }
 
 void initFirstGeneration() {
-  for (uint8_t n1 = 0; n1 < MAX_NODE_ID; n1++) {
-    for (uint8_t n2 = 0; n2 < MAX_NODE_ID; n2++) {
+  for (NodeSizeType n1 = 0; n1 < MAX_NODE_ID; n1++) {
+    for (NodeSizeType n2 = 0; n2 < MAX_NODE_ID; n2++) {
       g_innovationNumTable[n1][n2] = 0;
       g_splitTable[n1][n2] = 0;
     }
   }
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
     g_bots[b].species = 0;
     g_children[b].species = 0;
   }
-  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
     g_speciesSizes[s] = 0;
     g_speciesHighestRecord[s].highestFitness = 0;
   }
@@ -291,37 +299,32 @@ void initFirstGeneration() {
 
   g_nextInnovationNum = 1;
 
-  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
-    for (uint8_t n = 0; n < MAX_GENES; n++) {
+  for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
+    for (NodeSizeType n = 0; n < MAX_NODE_ID; n++) {
       g_bots[i].nodes[n].wasActivated = false;
       g_bots[i].nodes[n].value = 0;
-      g_bots[i].connections[n].expressed = false;
     }
+    for (NodeSizeType n = 0; n < MAX_CONNECTION_ID; n++) g_bots[i].connections[n].expressed = false;
 
     g_bots[i].id = i;
     g_children[i].id = i;
 
-    g_bots[i].nodes[0].type = INPUT;
-    g_bots[i].nodes[0].nodeId = 0;
-
-    g_bots[i].nodes[1].type = INPUT;
-    g_bots[i].nodes[1].nodeId = 1;
+    for (NodeSizeType n = 0; n < TOTAL_INPUTS; n++) {
+      g_bots[i].nodes[n].type = INPUT;
+      g_bots[i].nodes[n].nodeId = n;
+    }
+    g_bots[i].nodes[TOTAL_INPUTS-1].value = 1; // bias
     
-    g_bots[i].nodes[2].type = INPUT;
-    g_bots[i].nodes[2].nodeId = 2;
-    g_bots[i].nodes[2].value = 1; // bias
-    
-    g_bots[i].nodes[3].type = OUTPUT;
-    g_bots[i].nodes[3].nodeId = 3;
+    for (NodeSizeType n = 0; n < TOTAL_OUTPUTS; n++) {
+      NodeSizeType id = TOTAL_INPUTS+n;
+      g_bots[i].nodes[id].type = OUTPUT;
+      g_bots[i].nodes[id].nodeId = id;
+    }
 
-    g_bots[i].nodesSize = 4;
+    g_bots[i].nodesSize = TOTAL_INPUTS+TOTAL_OUTPUTS;
     g_bots[i].connectionsSize = 0;
-
-    addConnection(&(g_bots[i]), 0, 3, getNewWeight());
-    addConnection(&(g_bots[i]), 1, 3, getNewWeight());
-    addConnection(&(g_bots[i]), 2, 3, getNewWeight());
   }
-  g_nextFreeNodeId = 4;
+  g_nextFreeNodeId = TOTAL_INPUTS+TOTAL_OUTPUTS;
 
   selectRepresentatives();
 } 
@@ -333,9 +336,9 @@ void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
   // For my implementation, I will use the best as base, and then maybe take from secondBest
   clone(currentBot, bestBot);
 
-  for (uint8_t i = 0; i < currentBot->connectionsSize; i++) {
+  for (ConnectionSizeType i = 0; i < currentBot->connectionsSize; i++) {
     bool sameConnExists = false;
-    uint8_t j = 0;
+    ConnectionSizeType j = 0;
     for (j = 0; j < secondBestBot->connectionsSize; j++) {
       if (currentBot->connections[i].innovationNum == secondBestBot->connections[j].innovationNum) {
         sameConnExists = true;
@@ -357,7 +360,7 @@ void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
 
 void mutate(Genome *b) {
   if (getRandomPercent() < MUTATE_W_PROB) {
-    for (uint8_t i = 0; i < b->connectionsSize; i++) {
+    for (ConnectionSizeType i = 0; i < b->connectionsSize; i++) {
       // There was an 80% chance of a genome having its connection weights mutated, in which case each weight had a 90% chance of being uniformly perturbed and a 10% chance of being assigned a new random value.
       if (getRandomPercent() < PERTURB_W_PROB) b->connections[i].weight = perturbWeight(b->connections[i].weight);
       else b->connections[i].weight = getNewWeight();
@@ -372,17 +375,17 @@ void mutate(Genome *b) {
   if (getRandomPercent() < ADD_CONN_PROB) possiblyAddConnection(b);
 }
 
-void selectBestOrdered(uint16_t speciesNum, uint16_t bestOrder[POPULATION_SIZE]) {
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = UINT16_MAX; 
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrder[POPULATION_SIZE]) {
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = POPULATION_SIZE; 
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
     if (g_bots[b].species != speciesNum) continue;
-    for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
-      if (bestOrder[i] == UINT16_MAX) {
+    for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
+      if (bestOrder[i] == POPULATION_SIZE) {
         bestOrder[i] = b;
         break;
       }
       else if (g_bots[b].rawFitness > g_bots[bestOrder[i]].rawFitness) {
-        for (uint16_t j = POPULATION_SIZE-2; j > i; j--) bestOrder[j] = bestOrder[j-1];
+        for (PopulationSizeType j = POPULATION_SIZE-2; j > i; j--) bestOrder[j] = bestOrder[j-1];
         bestOrder[i] = b;
         break;
       }
@@ -390,37 +393,37 @@ void selectBestOrdered(uint16_t speciesNum, uint16_t bestOrder[POPULATION_SIZE])
   }
 }
 
-uint16_t selectParent(uint16_t bestOrder[POPULATION_SIZE], uint16_t excludeOutput) {
+PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], PopulationSizeType excludeOutput) {
   float size = 0;
-  for (uint16_t i = 0; i < POPULATION_SIZE; i++) {
-    if (bestOrder[i] == UINT16_MAX) break;
+  for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
+    if (bestOrder[i] == POPULATION_SIZE) break;
     size++;
   }
 
-  uint16_t o = GetRandomValue(0, floor(size*0.4));
+  PopulationSizeType o = GetRandomValue(0, floor(size*0.4));
   if (bestOrder[o] == excludeOutput) {
     if (o > 0) o -= 1;
     else o += 1;
   }
 
-  assert(bestOrder[o] != UINT16_MAX);
+  assert(bestOrder[o] != POPULATION_SIZE);
 
   return bestOrder[o];
 }
 
 bool makeNextGen(uint16_t g, bool allowPrint) {
-  uint16_t numOfSpecies = 0;
+  PopulationSizeType numOfSpecies = 0;
   for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
     if (g_speciesSizes[s] == 0) continue;
     numOfSpecies += 1;
   }
 
   float totalFitness = 0;
-  uint16_t bestOrder[POPULATION_SIZE] = {0};
-  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+  PopulationSizeType bestOrder[POPULATION_SIZE] = {0};
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
     if (g_speciesSizes[s] == 0) continue;
     selectBestOrdered(s, bestOrder);
-    assert(bestOrder[0] != UINT16_MAX);
+    assert(bestOrder[0] != POPULATION_SIZE);
     assert(s == g_bots[bestOrder[0]].species);
     if (g_bots[bestOrder[0]].rawFitness > g_speciesHighestRecord[s].highestFitness) {
       g_speciesHighestRecord[s].highestFitness = g_bots[bestOrder[0]].rawFitness;
@@ -445,8 +448,8 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
 
   float proportions[POPULATION_SIZE] = {0};
   float largestFraction = -1;
-  uint16_t largestFractionSpecies = 0;
-  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
+  PopulationSizeType largestFractionSpecies = 0;
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
     if (g_speciesSizes[s] == 0) continue;
     float num = (g_speciesFitness[s]*POPULATION_SIZE)/totalFitness;
     proportions[s] = (float) floor(num);
@@ -457,8 +460,8 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
     }
   }
 
-  uint16_t currentSpecies = 0;
-  uint16_t childIdx = 0;
+  PopulationSizeType currentSpecies = 0;
+  PopulationSizeType childIdx = 0;
   bool bestCloned = false; 
   selectBestOrdered(currentSpecies, bestOrder);
   while ((currentSpecies < POPULATION_SIZE) && (childIdx < POPULATION_SIZE)) {
@@ -480,7 +483,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
     }
 
     // incase one member has many offsprings
-    if (bestOrder[1] == UINT16_MAX) {
+    if (bestOrder[1] == POPULATION_SIZE) {
       clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
       mutate(&(g_children[childIdx]));
       if (allowPrint) printf("[%d] %d -> %d (mutated)\n", currentSpecies, bestOrder[0], childIdx);
@@ -489,10 +492,10 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
       continue;
     }
 
-    uint16_t parent1 = selectParent(bestOrder, UINT16_MAX);
-    uint16_t parent2 = selectParent(bestOrder, parent1);
+    PopulationSizeType parent1 = selectParent(bestOrder, POPULATION_SIZE);
+    PopulationSizeType parent2 = selectParent(bestOrder, parent1);
     if (g_bots[parent2].rawFitness > g_bots[parent1].rawFitness) {
-      uint16_t temp = parent1;
+      PopulationSizeType temp = parent1;
       parent1 = parent2;
       parent2 = temp;
     }
@@ -512,7 +515,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
     selectBestOrdered(largestFractionSpecies, bestOrder);
     while (childIdx < POPULATION_SIZE) {
       // incase one member
-      if (bestOrder[1] == UINT16_MAX) {
+      if (bestOrder[1] == POPULATION_SIZE) {
         clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
         mutate(&(g_children[childIdx]));
         if (allowPrint) printf("[%d] %d -> %d (mutated)\n", largestFractionSpecies, bestOrder[0], childIdx);
@@ -529,37 +532,37 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
   }
 
   if (numOfSpecies >= 2) {
-    for (uint16_t c = 0; c < POPULATION_SIZE; c++) {
+    for (PopulationSizeType c = 0; c < POPULATION_SIZE; c++) {
       if (getRandomPercent() < INTER_MATE_PROB) {
         // get random valid species
-        uint16_t r = GetRandomValue(0,numOfSpecies-1);
-        uint16_t selectedSpecies = 0;
-        for (uint16_t s=0; s<POPULATION_SIZE; s++) {
+        PopulationSizeType r = GetRandomValue(0,numOfSpecies-1);
+        PopulationSizeType selectedSpecies = 0;
+        for (PopulationSizeType s=0; s<POPULATION_SIZE; s++) {
           if (g_speciesSizes[s] == 0) continue;
           if (r==0) selectedSpecies=s;
           r--;
         }
 
         // get best from that species
-        uint16_t randomSpeciesBest = UINT16_MAX;
-        for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+        PopulationSizeType randomSpeciesBest = POPULATION_SIZE;
+        for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
           if (
             (g_bots[b].species == selectedSpecies) && 
-            ((randomSpeciesBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
+            ((randomSpeciesBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
           ) randomSpeciesBest = b;
         }
 
         // get best from childs species
-        uint16_t childSpeciesBest = UINT16_MAX;
-        for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+        PopulationSizeType childSpeciesBest = POPULATION_SIZE;
+        for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
           if (
             (g_bots[b].species == g_children[c].species) && 
-            ((childSpeciesBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
+            ((childSpeciesBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
           ) childSpeciesBest = b;
         }
 
-        uint16_t better = randomSpeciesBest;
-        uint16_t worse = childSpeciesBest;
+        PopulationSizeType better = randomSpeciesBest;
+        PopulationSizeType worse = childSpeciesBest;
         if (g_bots[childSpeciesBest].rawFitness > g_bots[randomSpeciesBest].rawFitness) {
           better = childSpeciesBest;
           worse = randomSpeciesBest; 
@@ -591,14 +594,14 @@ float computeDistance(Genome *b1, Genome *b2) {
     lessConnGenome = b1;
   }
 
-  uint8_t N = moreConnGenome->connectionsSize;
+  ConnectionSizeType N = moreConnGenome->connectionsSize;
   if (lessConnGenome->connectionsSize < 20) N = 1;
 
   int totalMatches = 0;
   float totalWeightDiff = 0;
-  for (uint8_t m = 0; m < moreConnGenome->connectionsSize; m++) {
+  for (ConnectionSizeType m = 0; m < moreConnGenome->connectionsSize; m++) {
     bool match = false;
-    uint8_t l;
+    ConnectionSizeType l;
     for (l = 0; l < lessConnGenome->connectionsSize; l++) {
       if (moreConnGenome->connections[m].innovationNum == lessConnGenome->connections[l].innovationNum) {
         match = true;
@@ -620,17 +623,17 @@ float computeDistance(Genome *b1, Genome *b2) {
 
 void speciate() {
   if (!ALLOW_SPECIATION) {
-    for (uint16_t b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
+    for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
     return;
   }
 
-  for (uint16_t i=0; i<POPULATION_SIZE; i++) {
+  for (PopulationSizeType i=0; i<POPULATION_SIZE; i++) {
     g_speciesSizes[i] = 0;
     g_children[i].species = POPULATION_SIZE_1; // non-existent species
   }
-  for (uint16_t s=0; s<POPULATION_SIZE; s++) {
+  for (PopulationSizeType s=0; s<POPULATION_SIZE; s++) {
     if (g_representatives[s].id == POPULATION_SIZE_1) continue;
-    for (uint16_t b=0; b<POPULATION_SIZE; b++) {
+    for (PopulationSizeType b=0; b<POPULATION_SIZE; b++) {
       if (g_children[b].species != POPULATION_SIZE_1) continue;
       float distance = computeDistance(&(g_representatives[s]), &(g_children[b]));
       if (distance < SPECIES_THRES) {
@@ -640,14 +643,14 @@ void speciate() {
     }
   }
 
-  for (uint16_t b=0; b<POPULATION_SIZE; b++) {
+  for (PopulationSizeType b=0; b<POPULATION_SIZE; b++) {
     if (g_children[b].species != POPULATION_SIZE_1) continue;
-    uint16_t unusedSpecies=0;
+    PopulationSizeType unusedSpecies=0;
     while (g_speciesSizes[unusedSpecies]>0) unusedSpecies++;
     g_children[b].species = unusedSpecies;
     g_speciesSizes[unusedSpecies] += 1;
     // see if rest of the unslotted children can come here
-    for (uint16_t j=b+1; j<POPULATION_SIZE; j++) {
+    for (PopulationSizeType j=b+1; j<POPULATION_SIZE; j++) {
       if (g_children[j].species != POPULATION_SIZE_1) continue;
       float distance = computeDistance(&(g_children[b]), &(g_children[j]));
       if (distance < SPECIES_THRES) {
@@ -657,21 +660,21 @@ void speciate() {
     }
   }
 
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
-  for (uint16_t s = 0; s < POPULATION_SIZE; s++) if (g_speciesSizes[s] == 0) g_speciesHighestRecord[s].highestFitness = 0; 
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) if (g_speciesSizes[s] == 0) g_speciesHighestRecord[s].highestFitness = 0; 
 
   selectRepresentatives();
 }
 
 void printGenInfo() {
-  uint16_t overallBest = UINT16_MAX;
-  uint16_t overallSecondBest = UINT16_MAX;
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++){
-    if ((overallBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[overallBest].rawFitness)) {
+  PopulationSizeType overallBest = POPULATION_SIZE;
+  PopulationSizeType overallSecondBest = POPULATION_SIZE;
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++){
+    if ((overallBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[overallBest].rawFitness)) {
       overallSecondBest = overallBest;
       overallBest = b;
     }
-    else if ((overallSecondBest == UINT16_MAX) || (g_bots[b].rawFitness > g_bots[overallSecondBest].rawFitness)) overallSecondBest = b;
+    else if ((overallSecondBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[overallSecondBest].rawFitness)) overallSecondBest = b;
   }
 
   printf(
@@ -693,17 +696,17 @@ void printGenInfo() {
   printf("\n");
   
 
-  for (uint16_t b = 0; b < POPULATION_SIZE; b++){
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++){
     printf("Bot %d: ", b);
     for (uint8_t i = 0; i < 4; i++) {
       printf("%.3f ", g_bots[b].outputs[i]);
     }
     printf("\n");
-    for (uint8_t i = 0; i < g_bots[b].connectionsSize; i++) {
+    for (PopulationSizeType i = 0; i < g_bots[b].connectionsSize; i++) {
       printf("%3d -> %3d      |", g_bots[b].connections[i].inNodeId, g_bots[b].connections[i].outNodeId);
     }
     printf("\n");
-    for (uint8_t i = 0; i < g_bots[b].connectionsSize; i++) {
+    for (PopulationSizeType i = 0; i < g_bots[b].connectionsSize; i++) {
       printf("%3d, %3d, %5.2f |", g_bots[b].connections[i].innovationNum, g_bots[b].connections[i].expressed, g_bots[b].connections[i].weight);
     }
     float adjustedFitness = g_bots[b].rawFitness/g_speciesSizes[g_bots[b].species];
@@ -725,8 +728,8 @@ uint16_t runNeat(uint8_t seed, uint8_t seedToPrint, uint8_t totalNodes[SEEDS], u
       freopen(fileName, "w", stdout);
       printf("Seed: %d\tGeneration: %d\n\n", seed, g);
     }
-    for (uint16_t s = 0; s < POPULATION_SIZE; s++) g_speciesFitness[s] = 0;
-    for (uint16_t b = 0; b < POPULATION_SIZE; b++) {
+    for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) g_speciesFitness[s] = 0;
+    for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
       float loss = 0;
       bool possiblePass = true;
       for (uint8_t i=0; i<4; i++) {
@@ -751,7 +754,7 @@ uint16_t runNeat(uint8_t seed, uint8_t seedToPrint, uint8_t totalNodes[SEEDS], u
       totalNodes[seed] = g_bots[firstPass].nodesSize;
       totalConn[seed][1] = g_bots[firstPass].connectionsSize;
       totalConn[seed][0] = 0;
-      for (uint8_t c = 0; c < g_bots[firstPass].connectionsSize; c++) {
+      for (ConnectionSizeType c = 0; c < g_bots[firstPass].connectionsSize; c++) {
         if (g_bots[firstPass].connections[c].expressed) totalConn[seed][0]++;
       }
       return g;
