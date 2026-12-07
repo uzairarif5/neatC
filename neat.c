@@ -714,6 +714,61 @@ void printGenInfo() {
   }
 }
 
+PopulationSizeType getBestBot() {
+  PopulationSizeType best = 0;
+  for (PopulationSizeType b = 1; b < POPULATION_SIZE; b++) if (g_bots[b].rawFitness>g_bots[best].rawFitness) best = b;
+  return best;
+}
+
+void saveBestBot(PopulationSizeType bestBot) {
+  FILE *file = fopen("./bestBot.dat", "wb");
+  assert(file);
+  fwrite(&(g_bots[bestBot]), sizeof(g_bots[bestBot]), 1, file);
+  fclose(file);
+  printf("Saved best bot data.\n");
+}
+
+bool loadBestBots() {
+  FILE *file = fopen("./bestBot.dat", "rb");
+  if (!file) {
+    printf("ERROR: cannot find ./bestBot.dat, using empty bots.\n");
+    return false;
+  }
+  assert(fread(&(g_bots[0]), sizeof(g_bots[0]), 1, file));
+  for (PopulationSizeType b = 1; b < POPULATION_SIZE; b++) g_bots[b] = g_bots[0];
+  fclose(file);
+
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) g_bots[b].rawFitness = 0.0f;
+
+  // set next node id to 1+ [highest node id]
+  NodeSizeType g_nextFreeNodeId = 0;
+  for (NodeSizeType n = 0; n < g_bots[0].nodesSize; n++) 
+    if (g_bots[0].nodes[n].nodeId > g_nextFreeNodeId) g_nextFreeNodeId = g_bots[0].nodes[n].nodeId;
+  g_nextFreeNodeId++;
+
+  // set next innovation num to 1+ [highest innovation num]
+  ConnectionSizeType g_nextInnovationNum = 0;
+  for (ConnectionSizeType c = 0; c < g_bots[0].connectionsSize; c++) 
+    if (g_bots[0].connections[c].innovationNum > g_nextInnovationNum) g_nextInnovationNum = g_bots[0].connections[c].innovationNum;
+  g_nextInnovationNum++;
+
+  // set species info
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
+    g_bots[b].species = 0;
+    g_children[b].species = 0;
+  }
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
+    g_speciesSizes[s] = 0;
+    g_speciesHighestRecord[s].highestFitness = 0;
+  }
+  g_speciesSizes[0] = POPULATION_SIZE;
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) g_speciesFitness[s] = 0;
+
+  selectRepresentatives();
+
+  return true;
+}
+
 uint16_t runNeat(uint8_t seed, uint8_t seedToPrint, uint8_t totalNodes[SEEDS], uint8_t totalConn[SEEDS][2]) {
   SetRandomSeed(seed+SEED_BIAS);
 
