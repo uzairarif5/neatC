@@ -604,7 +604,8 @@ float computeDistance(Genome *b1, Genome *b2) {
   }
 
   ConnectionSizeType N = moreConnGenome->connectionsSize;
-  if (lessConnGenome->connectionsSize < 20) N = 1;
+  // N can be set to 1 if both genomes are small, i.e., consist of fewer than 20 genes
+  if (N < 20) N = 1;
 
   int totalMatches = 0;
   float totalWeightDiff = 0;
