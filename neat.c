@@ -3,14 +3,11 @@
 #include <math.h>
 #include <assert.h>
 #include <stdlib.h>
-#include <time.h>
 
 #define MAX_NODE_ID       200
 #define MAX_CONNECTION_ID 1000
 #define TOTAL_INPUTS      3
 #define TOTAL_OUTPUTS     1
-#define POPULATION_SIZE   150
-#define POPULATION_SIZE_1 (POPULATION_SIZE+1)
 #define MAX_GENERATIONS   300
 #define ALLOW_CYCLES      false
 #define CROSSOVER_PROB    0.75
@@ -26,10 +23,22 @@
 #define SEEDS             100
 #define SEED_BIAS         400
 
+#define POPULATION_SIZE   150
+static_assert((POPULATION_SIZE > 0) && (POPULATION_SIZE < UINT16_MAX));
+#if (POPULATION_SIZE < UINT8_MAX)
+typedef uint8_t PopulationSizeType;
+#define INVALID_POPULATION_IDX UINT8_MAX
+#else
+typedef uint16_t PopulationSizeType;
+#define INVALID_POPULATION_IDX UINT16_MAX
+#endif
+
 typedef uint8_t NodeSizeType;
 typedef uint16_t ConnectionSizeType;
 typedef uint16_t InnovationNumType;
-typedef uint16_t PopulationSizeType;
+typedef uint16_t GenerationType;
+typedef uint8_t SeedType;
+
 typedef struct {
   NodeSizeType nodeId;
   bool wasUsedAsOutput: 1; 
@@ -43,7 +52,7 @@ typedef struct {
   NodeSizeType outNodeId;
   float weight;
   bool expressed: 1;
-  uint16_t innovationNum: 15;
+  InnovationNumType innovationNum: 15;
 } ConnectionGene;
 
 typedef struct {
@@ -53,7 +62,7 @@ typedef struct {
   NodeSizeType nodesSize;
   ConnectionSizeType connectionsSize;
   uint16_t id;
-  uint16_t species;
+  PopulationSizeType species;
   float rawFitness;
   float outputs[4];
 } Genome;
@@ -260,7 +269,7 @@ void clone(Genome *b, Genome *original) {
 void selectRepresentatives() {
   for (PopulationSizeType r=0; r<POPULATION_SIZE; r++) {
     g_representatives[r] = (Genome) {0}; 
-    g_representatives[r].id = POPULATION_SIZE_1; // non-existent representative
+    g_representatives[r].id = INVALID_POPULATION_IDX;
   }
   for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
     if (g_speciesSizes[i] == 0) continue;
@@ -384,11 +393,11 @@ void mutate(Genome *b) {
 }
 
 void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrder[POPULATION_SIZE]) {
-  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = POPULATION_SIZE; 
+  for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = INVALID_POPULATION_IDX;
   for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
     if (g_bots[b].species != speciesNum) continue;
     for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
-      if (bestOrder[i] == POPULATION_SIZE) {
+      if (bestOrder[i] == INVALID_POPULATION_IDX) {
         bestOrder[i] = b;
         break;
       }
@@ -404,7 +413,7 @@ void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrd
 PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], PopulationSizeType excludeOutput) {
   float size = 0;
   for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
-    if (bestOrder[i] == POPULATION_SIZE) break;
+    if (bestOrder[i] == INVALID_POPULATION_IDX) break;
     size++;
   }
 
@@ -414,7 +423,7 @@ PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], P
     else o += 1;
   }
 
-  assert(bestOrder[o] != POPULATION_SIZE);
+  assert(bestOrder[o] != INVALID_POPULATION_IDX);
 
   return bestOrder[o];
 }
@@ -431,7 +440,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
   for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
     if (g_speciesSizes[s] == 0) continue;
     selectBestOrdered(s, bestOrder);
-    assert(bestOrder[0] != POPULATION_SIZE);
+    assert(bestOrder[0] != INVALID_POPULATION_IDX);
     assert(s == g_bots[bestOrder[0]].species);
     if (g_bots[bestOrder[0]].rawFitness > g_speciesHighestRecord[s].highestFitness) {
       g_speciesHighestRecord[s].highestFitness = g_bots[bestOrder[0]].rawFitness;
@@ -492,7 +501,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
     }
 
     // incase one member has many offsprings
-    if (bestOrder[1] == POPULATION_SIZE) {
+    if (bestOrder[1] == INVALID_POPULATION_IDX) {
       clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
       mutate(&(g_children[childIdx]));
       if (allowPrint) printf("[%d] %d -> %d (mutated)\n", currentSpecies, bestOrder[0], childIdx);
@@ -524,7 +533,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
     selectBestOrdered(largestFractionSpecies, bestOrder);
     while (childIdx < POPULATION_SIZE) {
       // incase one member
-      if (bestOrder[1] == POPULATION_SIZE) {
+      if (bestOrder[1] == INVALID_POPULATION_IDX) {
         clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
         mutate(&(g_children[childIdx]));
         if (allowPrint) printf("[%d] %d -> %d (mutated)\n", largestFractionSpecies, bestOrder[0], childIdx);
@@ -553,20 +562,20 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
         }
 
         // get best from that species
-        PopulationSizeType randomSpeciesBest = POPULATION_SIZE;
+        PopulationSizeType randomSpeciesBest = INVALID_POPULATION_IDX;
         for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
           if (
             (g_bots[b].species == selectedSpecies) && 
-            ((randomSpeciesBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
+            ((randomSpeciesBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
           ) randomSpeciesBest = b;
         }
 
         // get best from childs species
-        PopulationSizeType childSpeciesBest = POPULATION_SIZE;
+        PopulationSizeType childSpeciesBest = INVALID_POPULATION_IDX;
         for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
           if (
             (g_bots[b].species == g_children[c].species) && 
-            ((childSpeciesBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
+            ((childSpeciesBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
           ) childSpeciesBest = b;
         }
 
@@ -586,7 +595,7 @@ bool makeNextGen(uint16_t g, bool allowPrint) {
 }
 
 float computeDistance(Genome *b1, Genome *b2) {
-  // I'm using a different eqution from NEAT
+  // I'm using a different equation from NEAT
   // c0 * M/N + c1 * W
   // where N is the number of connection genes in the larger parent
   // W is the weight difference
@@ -639,12 +648,12 @@ void speciate() {
 
   for (PopulationSizeType i=0; i<POPULATION_SIZE; i++) {
     g_speciesSizes[i] = 0;
-    g_children[i].species = POPULATION_SIZE_1; // non-existent species
+    g_children[i].species = INVALID_POPULATION_IDX;
   }
   for (PopulationSizeType s=0; s<POPULATION_SIZE; s++) {
-    if (g_representatives[s].id == POPULATION_SIZE_1) continue;
+    if (g_representatives[s].id == INVALID_POPULATION_IDX) continue;
     for (PopulationSizeType b=0; b<POPULATION_SIZE; b++) {
-      if (g_children[b].species != POPULATION_SIZE_1) continue;
+      if (g_children[b].species != INVALID_POPULATION_IDX) continue;
       float distance = computeDistance(&(g_representatives[s]), &(g_children[b]));
       if (distance < SPECIES_THRES) {
         g_children[b].species = s;
@@ -654,14 +663,14 @@ void speciate() {
   }
 
   for (PopulationSizeType b=0; b<POPULATION_SIZE; b++) {
-    if (g_children[b].species != POPULATION_SIZE_1) continue;
+    if (g_children[b].species != INVALID_POPULATION_IDX) continue;
     PopulationSizeType unusedSpecies=0;
     while (g_speciesSizes[unusedSpecies]>0) unusedSpecies++;
     g_children[b].species = unusedSpecies;
     g_speciesSizes[unusedSpecies] += 1;
     // see if rest of the unslotted children can come here
     for (PopulationSizeType j=b+1; j<POPULATION_SIZE; j++) {
-      if (g_children[j].species != POPULATION_SIZE_1) continue;
+      if (g_children[j].species != INVALID_POPULATION_IDX) continue;
       float distance = computeDistance(&(g_children[b]), &(g_children[j]));
       if (distance < SPECIES_THRES) {
         g_children[j].species = unusedSpecies;
@@ -677,14 +686,15 @@ void speciate() {
 }
 
 void printGenInfo() {
-  PopulationSizeType overallBest = POPULATION_SIZE;
-  PopulationSizeType overallSecondBest = POPULATION_SIZE;
+  PopulationSizeType overallBest = INVALID_POPULATION_IDX;
+  PopulationSizeType overallSecondBest = INVALID_POPULATION_IDX;
   for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++){
-    if ((overallBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[overallBest].rawFitness)) {
+    if ((overallBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[overallBest].rawFitness)) {
       overallSecondBest = overallBest;
       overallBest = b;
     }
-    else if ((overallSecondBest == POPULATION_SIZE) || (g_bots[b].rawFitness > g_bots[overallSecondBest].rawFitness)) overallSecondBest = b;
+    else if ((overallSecondBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[overallSecondBest].rawFitness)) 
+      overallSecondBest = b;
   }
 
   printf(
@@ -692,8 +702,8 @@ void printGenInfo() {
     overallBest, overallSecondBest, g_nextFreeNodeId, g_nextInnovationNum
   );
 
-  for (uint16_t s = 0; s < POPULATION_SIZE; s++) {
-    uint16_t bestHolders[POPULATION_SIZE] = {0};
+  for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
+    PopulationSizeType bestHolders[POPULATION_SIZE] = {0};
     selectBestOrdered(s, bestHolders);
     if (g_speciesSizes[s] == 0) continue; 
     printf("Species %3d size: %3d ", s, g_speciesSizes[s]);
@@ -779,13 +789,13 @@ bool loadBestBots() {
   return true;
 }
 
-uint16_t runNeat(uint8_t seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], ConnectionSizeType totalConn[SEEDS][2]) {
+PopulationSizeType runNeat(uint8_t seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], ConnectionSizeType totalConn[SEEDS][2]) {
   static char fileName[34];
   srand(seed+SEED_BIAS);
   initFirstGeneration();
 
-  uint16_t firstPass = UINT16_MAX;
-  for (uint16_t g = 0; g < MAX_GENERATIONS; g++) {
+  PopulationSizeType firstPass = INVALID_POPULATION_IDX;
+  for (GenerationType g = 0; g < MAX_GENERATIONS; g++) {
     for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) g_speciesFitness[s] = 0;
     for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
       float loss = 0;
@@ -806,7 +816,7 @@ uint16_t runNeat(uint8_t seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], 
       g_speciesFitness[g_bots[b].species] += adjustedFitness;
     }
 
-    if (firstPass != UINT16_MAX) {
+    if (firstPass != INVALID_POPULATION_IDX) {
       totalNodes[seed] = g_bots[firstPass].nodesSize;
       totalConn[seed][1] = g_bots[firstPass].connectionsSize;
       totalConn[seed][0] = 0;
@@ -818,7 +828,7 @@ uint16_t runNeat(uint8_t seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], 
     }
 
     if (allowPrint) {
-      snprintf(fileName, 34, "./neat/lastFailedGenSeed%d.txt", seed);
+      snprintf(fileName, 34, "./logs/lastFailedGenSeed%d.txt", seed);
       freopen(fileName, "w", stdout);
       printf("Seed: %d\tGeneration: %d\n\n", seed, g);
       printGenInfo();
@@ -830,30 +840,30 @@ uint16_t runNeat(uint8_t seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], 
     }
   }
 
-  return UINT16_MAX;
+  return INVALID_POPULATION_IDX;
 }
 
 int main(int argc, char *argv[]) {
-  uint8_t seedToPrint = 99;
+  SeedType seedToPrint = 99;
   if (argc >= 2) seedToPrint = atoi(argv[1]);
 
   PopulationSizeType passes[SEEDS] = {0};
   NodeSizeType totalNodes[SEEDS] = {0};
   ConnectionSizeType totalConn[SEEDS][2] = {0};
   PopulationSizeType totalPasses = 0;
-  for (uint8_t seed = 0; seed < SEEDS; seed++) {
+  for (SeedType seed = 0; seed < SEEDS; seed++) {
     const bool allowPrint = (seed == seedToPrint);
     passes[seed] = runNeat(seed, allowPrint, totalNodes, totalConn);
-    if (passes[seed] != UINT16_MAX) totalPasses +=1;
+    if (passes[seed] != INVALID_POPULATION_IDX) totalPasses +=1;
   }
   
-  freopen("./neat/result.txt", "w", stdout);
+  freopen("./logs/result.txt", "w", stdout);
   printf("Max Generation: %d\n\n", MAX_GENERATIONS);
   float avgGen = 0;
   float avgNodes = 0;
   float avgActiveConns = 0;
   float avgConns = 0;
-  for (uint8_t s = 0; s < SEEDS; s++) if (passes[s] != UINT16_MAX) {
+  for (SeedType s = 0; s < SEEDS; s++) if (passes[s] != INVALID_POPULATION_IDX) {
     printf(
       "[seed %3d]\t\tlastGen: %3d\t\ttotalNodes: %3d\t\ttotalConns: %d/%d\n", 
       s, passes[s], totalNodes[s], totalConn[s][0], totalConn[s][1]
