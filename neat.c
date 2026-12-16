@@ -84,25 +84,29 @@ typedef struct {
   float outputs[4];
 } Genome;
 
-NodeSizeType g_nextFreeNodeId;
-InnovationNumType g_nextInnovationNum;
-InnovationNumType g_innovationNumTable[MAX_NODE_ID][MAX_NODE_ID];
-InnovationNumType g_splitTable[MAX_NODE_ID][MAX_NODE_ID];
-const short g_inputs[4][2] = {{0,0}, {1,0}, {0,1}, {1,1}};
-const short g_outputs[4] = {0,1,1,0};
-Genome g_bots[POPULATION_SIZE];
-Genome g_children[POPULATION_SIZE];
-Genome g_representatives[POPULATION_SIZE];
-PopulationSizeType g_speciesSizes[POPULATION_SIZE];
-float g_speciesFitness[POPULATION_SIZE];
-struct {float highestFitness; GenerationType lastGenRecorded;} g_speciesHighestRecord[POPULATION_SIZE];
-const float g_coeffecients[2] = {1, 0.4};
+static NodeSizeType g_nextFreeNodeId;
+static InnovationNumType g_nextInnovationNum;
+static InnovationNumType g_innovationNumTable[MAX_NODE_ID][MAX_NODE_ID];
+static InnovationNumType g_splitTable[MAX_NODE_ID][MAX_NODE_ID];
+static const short g_inputs[4][2] = {{0,0}, {1,0}, {0,1}, {1,1}};
+static const short g_outputs[4] = {0,1,1,0};
+static Genome g_bots[POPULATION_SIZE];
+static Genome g_children[POPULATION_SIZE];
+static Genome g_representatives[POPULATION_SIZE];
+static PopulationSizeType g_speciesSizes[POPULATION_SIZE];
+static float g_speciesFitness[POPULATION_SIZE];
+static struct {float highestFitness; GenerationType lastGenRecorded;} g_speciesHighestRecord[POPULATION_SIZE];
+static const float g_coeffecients[2] = {1, 0.4};
 
-float getRand0And1() { return (rand() % 10000)/10000.0f; } // [0, 1)
-float getNewWeight() { return (2 * WEIGHT_CLAMP * getRand0And1()) - WEIGHT_CLAMP; }
-float perturbWeight(float w) { return w + getRand0And1() - 0.5; }
+static inline float getRand0And1() { return (rand() % 10000)/10000.0f; } // [0, 1)
+static inline float getNewWeight() { return (2 * WEIGHT_CLAMP * getRand0And1()) - WEIGHT_CLAMP; }
+static float perturbWeight(float w) { 
+  float r = w + getRand0And1() - 0.5; 
+  if (r < -WEIGHT_CLAMP) return -WEIGHT_CLAMP;
+  return (r > WEIGHT_CLAMP) ? WEIGHT_CLAMP: r;
+}
 
-void addConnection(Genome *genomeP, NodeSizeType inNodeId, NodeSizeType outNodeId, float w) {
+static void addConnection(Genome *genomeP, NodeSizeType inNodeId, NodeSizeType outNodeId, float w) {
   if (genomeP->connectionsSize >= MAX_CONNECTION_ID) return;
 
   if (g_innovationNumTable[inNodeId][outNodeId] == 0) {
@@ -130,7 +134,7 @@ void addConnection(Genome *genomeP, NodeSizeType inNodeId, NodeSizeType outNodeI
   if (!shiftingAhead) genomeP->connections[genomeP->connectionsSize-1] = newConnGene;
 }
 
-void possiblyAddConnection(Genome *genomeP) {
+static void possiblyAddConnection(Genome *genomeP) {
   if (genomeP->connectionsSize >= MAX_CONNECTION_ID) return;
 
   NodeGene *inNode;
@@ -199,7 +203,7 @@ void possiblyAddConnection(Genome *genomeP) {
   addConnection(genomeP, inNode->nodeId, outNode->nodeId, getNewWeight());
 }
 
-void addNode(Genome *genomeP) {
+static void addNode(Genome *genomeP) {
   if (genomeP->nodesSize >= MAX_NODE_ID) return;
   if (genomeP->connectionsSize > MAX_CONNECTION_ID-2) return;
   assert(genomeP->connectionsSize != 0);
@@ -254,9 +258,9 @@ void addNode(Genome *genomeP) {
   addConnection(genomeP, inNodeId, newNode->nodeId, 1);
 }
 
-float activationFunc(float x) { return 1.0 / (1.0 + exp(-4.9*x)); }
+static float activationFunc(float x) { return 1.0 / (1.0 + exp(-4.9*x)); }
 
-float feedForward(Genome *b) {
+static float feedForward(Genome *b) {
   for (NodeSizeType i = 0; i < b->nodesSize; i++) b->nodes[i].wasUsedAsOutput = false;
 
   for (ConnectionSizeType i = 0; i < b->connectionsSize; i++) {
@@ -279,7 +283,7 @@ float feedForward(Genome *b) {
   return activationFunc(b->nodes[TOTAL_INPUTS].value);
 }
 
-void clone(Genome *b, Genome *original) {
+static void clone(Genome *b, Genome *original) {
   for (NodeSizeType i = 0; i < original->nodesSize; i++) b->nodes[i] = original->nodes[i];
   b->nodesSize = original->nodesSize;
 
@@ -291,7 +295,7 @@ void clone(Genome *b, Genome *original) {
   b->species = original->species;
 }
 
-void selectRepresentatives() {
+static void selectRepresentatives() {
   for (PopulationSizeType r=0; r<POPULATION_SIZE; r++) {
     g_representatives[r] = (Genome) {0}; 
     g_representatives[r].id = INVALID_POPULATION_IDX;
@@ -317,7 +321,7 @@ void selectRepresentatives() {
   }
 }
 
-void initFirstGeneration() {
+static void initFirstGeneration() {
   for (NodeSizeType n1 = 0; n1 < MAX_NODE_ID; n1++) {
     for (NodeSizeType n2 = 0; n2 < MAX_NODE_ID; n2++) {
       g_innovationNumTable[n1][n2] = 0;
@@ -373,7 +377,7 @@ void initFirstGeneration() {
   selectRepresentatives();
 } 
 
-void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
+static void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
   // In composing the offspring, genes are randomly chosen from either parent at matching genes, whereas all excess or disjoint genes are always included from the more fit parent.
   // For my implementation, I will use the best as base, and then maybe take from secondBest
   clone(currentBot, bestBot);
@@ -400,14 +404,12 @@ void crossover(Genome *currentBot, Genome *bestBot, Genome *secondBestBot){
   }
 }
 
-void mutate(Genome *b) {
+static void mutate(Genome *b) {
   if (getRand0And1() < MUTATE_W_PROB) {
     for (ConnectionSizeType i = 0; i < b->connectionsSize; i++) {
       // There was an 80% chance of a genome having its connection weights mutated, in which case each weight had a 90% chance of being uniformly perturbed and a 10% chance of being assigned a new random value.
       if (getRand0And1() < PERTURB_W_PROB) b->connections[i].weight = perturbWeight(b->connections[i].weight);
       else b->connections[i].weight = getNewWeight();
-      if (b->connections[i].weight > WEIGHT_CLAMP) b->connections[i].weight = WEIGHT_CLAMP;
-      else if (b->connections[i].weight < -WEIGHT_CLAMP) b->connections[i].weight = -WEIGHT_CLAMP;
     }
   }
   
@@ -417,7 +419,7 @@ void mutate(Genome *b) {
   if (getRand0And1() < ADD_CONN_PROB) possiblyAddConnection(b);
 }
 
-void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrder[POPULATION_SIZE]) {
+static void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrder[POPULATION_SIZE]) {
   for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) bestOrder[b] = INVALID_POPULATION_IDX;
   for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
     if (g_bots[b].species != speciesNum) continue;
@@ -435,7 +437,7 @@ void selectBestOrdered(PopulationSizeType speciesNum, PopulationSizeType bestOrd
   }
 }
 
-PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], PopulationSizeType excludeOutput) {
+static PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], PopulationSizeType excludeOutput) {
   float size = 0;
   for (PopulationSizeType i = 0; i < POPULATION_SIZE; i++) {
     if (bestOrder[i] == INVALID_POPULATION_IDX) break;
@@ -453,13 +455,20 @@ PopulationSizeType selectParent(PopulationSizeType bestOrder[POPULATION_SIZE], P
   return bestOrder[o];
 }
 
-bool makeNextGen(GenerationType g, bool allowPrint) {
+static PopulationSizeType getBestBotIdx() {
+  PopulationSizeType bestBotIdx = 0;
+  for (PopulationSizeType b = 1; b < POPULATION_SIZE; b++) if (g_bots[b].rawFitness>g_bots[bestBotIdx].rawFitness) bestBotIdx = b;
+  return bestBotIdx;
+}
+
+static bool makeNextGen(GenerationType g, bool allowPrint) {
   PopulationSizeType numOfSpecies = 0;
   for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
     if (g_speciesSizes[s] == 0) continue;
     numOfSpecies += 1;
   }
 
+  PopulationSizeType bestBotIdx = getBestBotIdx();
   float totalFitness = 0;
   PopulationSizeType bestOrder[POPULATION_SIZE] = {0};
   for (PopulationSizeType s = 0; s < POPULATION_SIZE; s++) {
@@ -471,21 +480,17 @@ bool makeNextGen(GenerationType g, bool allowPrint) {
       g_speciesHighestRecord[s].highestFitness = g_bots[bestOrder[0]].rawFitness;
       g_speciesHighestRecord[s].lastGenRecorded = g;
     }
-    else if ((g-g_speciesHighestRecord[s].lastGenRecorded) > 15) {
-      if (numOfSpecies > 1) {
-        g_speciesHighestRecord[s].highestFitness = 0;
-        g_speciesSizes[s] = 0;
-        numOfSpecies -= 1;
-        continue;
-      }
-      else {
-        initFirstGeneration();
-        return true;
-      }
+    else if (
+      ((g-g_speciesHighestRecord[s].lastGenRecorded) > 15) && // reset species if it didn't improve in 15 generations
+      (s != g_bots[bestBotIdx].species) // don't reset species if it contains highest bot
+    ) {
+      g_speciesHighestRecord[s].highestFitness = 0;
+      g_speciesSizes[s] = 0;
+      numOfSpecies -= 1;
+      continue;
     }
     totalFitness += g_speciesFitness[s];
   }
-
 
   assert(numOfSpecies > 0);
 
@@ -619,7 +624,7 @@ bool makeNextGen(GenerationType g, bool allowPrint) {
   return false;
 }
 
-float computeDistance(Genome *b1, Genome *b2) {
+static float computeDistance(Genome *b1, Genome *b2) {
   // I'm using a different equation from NEAT
   // c0 * M/N + c1 * W
   // where N is the number of connection genes in the larger parent
@@ -665,7 +670,7 @@ float computeDistance(Genome *b1, Genome *b2) {
   return (g_coeffecients[0]*(M/N))+(g_coeffecients[1]*avgWeightDiff);
 }
 
-void speciate() {
+static void speciate() {
   if (!ALLOW_SPECIATION) {
     for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) clone(&(g_bots[b]), &(g_children[b]));
     return;
@@ -710,7 +715,7 @@ void speciate() {
   selectRepresentatives();
 }
 
-void printGenInfo() {
+static void printGenInfo() {
   PopulationSizeType overallBest = INVALID_POPULATION_IDX;
   PopulationSizeType overallSecondBest = INVALID_POPULATION_IDX;
   for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++){
@@ -759,21 +764,21 @@ void printGenInfo() {
   }
 }
 
-PopulationSizeType getBestBot() {
-  PopulationSizeType best = 0;
-  for (PopulationSizeType b = 1; b < POPULATION_SIZE; b++) if (g_bots[b].rawFitness>g_bots[best].rawFitness) best = b;
-  return best;
-}
-
-void saveBestBot(PopulationSizeType bestBot) {
+static void saveBestBot(PopulationSizeType bestBot) {
   FILE *file = fopen("./bestBot.dat", "wb");
   assert(file);
   fwrite(&(g_bots[bestBot]), sizeof(g_bots[bestBot]), 1, file);
   fclose(file);
   printf("Saved best bot data.\n");
+
+  FILE *file2 = fopen("./splitTable.dat", "wb");
+  assert(file2);
+  fwrite(&(g_splitTable), sizeof(g_splitTable), 1, file2);
+  fclose(file2);
+  printf("Split table saved.\n");
 }
 
-bool loadBestBots() {
+static bool loadBestBots() {
   FILE *file = fopen("./bestBot.dat", "rb");
   if (!file) {
     printf("ERROR: cannot find ./bestBot.dat, using empty bots.\n");
@@ -817,10 +822,19 @@ bool loadBestBots() {
 
   selectRepresentatives();
 
+  // load split table
+  FILE *file2 = fopen("./splitTable.dat", "rb");
+  if (!file2) {
+    printf("ERROR: cannot find ./splitTable.dat, using empty bots.\n");
+    return false;
+  }
+  assert(fread(&(g_splitTable), sizeof(g_splitTable), 1, file2));
+  fclose(file2);
+
   return true;
 }
 
-PopulationSizeType runNeat(SeedType seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], ConnectionSizeType totalConn[SEEDS][2]) {
+static PopulationSizeType runNeat(SeedType seed, bool allowPrint, NodeSizeType totalNodes[SEEDS], ConnectionSizeType totalConn[SEEDS][2]) {
   static char fileName[34];
   srand(seed+SEED_BIAS);
   initFirstGeneration();
