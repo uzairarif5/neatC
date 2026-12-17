@@ -510,6 +510,7 @@ static bool makeNextGen(GenerationType g, bool allowPrint) {
 
   PopulationSizeType currentSpecies = 0;
   PopulationSizeType childIdx = 0;
+  PopulationSizeType childIdxClonedFromBest = POPULATION_SIZE; // keep track of which child inherited the best genes
   bool bestCloned = false; 
   selectBestOrdered(currentSpecies, bestOrder);
   while ((currentSpecies < POPULATION_SIZE) && (childIdx < POPULATION_SIZE)) {
@@ -520,9 +521,13 @@ static bool makeNextGen(GenerationType g, bool allowPrint) {
       continue;
     }
 
-    // clone best if more than 5 members
-    if ((g_speciesSizes[currentSpecies] > 5) && !bestCloned) {
+    // clone best
+    if (!bestCloned) {
       clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
+      if (g_bots[bestOrder[0]].rawFitness == g_bots[bestBotIdx].rawFitness) childIdxClonedFromBest = childIdx;
+      // ^ don't do (bestOrder[0] == bestBotIdx), because multiple bots may have the same fitness (including highest fitness), 
+      // so bestBotIdx may be the first in bestOrder
+      else mutate(&(g_children[childIdx]));
       if (allowPrint) printf("[%d] %d -> %d (cloned)\n", currentSpecies, bestOrder[0], childIdx);
       proportions[currentSpecies] -= 1;
       childIdx += 1;
@@ -530,7 +535,7 @@ static bool makeNextGen(GenerationType g, bool allowPrint) {
       continue;
     }
 
-    // incase one member has many offsprings
+    // incase there is only one member with many offsprings
     if (bestOrder[1] == INVALID_POPULATION_IDX) {
       clone(&(g_children[childIdx]), &(g_bots[bestOrder[0]]));
       mutate(&(g_children[childIdx]));
@@ -579,11 +584,23 @@ static bool makeNextGen(GenerationType g, bool allowPrint) {
     }
   }
 
+  assert(childIdxClonedFromBest != POPULATION_SIZE);
   if (numOfSpecies >= 2) {
     for (PopulationSizeType c = 0; c < POPULATION_SIZE; c++) {
+      if (c == childIdxClonedFromBest) continue; // don't change the one that was previously best
       if (getRand0And1() < INTER_MATE_PROB) {
-        // get random valid species
-        PopulationSizeType r = (PopulationSizeType) floor(getRand0And1() * numOfSpecies);
+        // get best from c's species
+        PopulationSizeType childSpeciesBest = INVALID_POPULATION_IDX;
+        for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
+          if (
+            (g_bots[b].species == g_children[c].species) && 
+            ((childSpeciesBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
+          ) childSpeciesBest = b;
+        }
+
+        // get random valid species (excluding c's species)
+        PopulationSizeType r = (PopulationSizeType) floor(getRand0And1() * (numOfSpecies-1));
+        if (r >= g_children[c].species) r++;
         PopulationSizeType selectedSpecies = 0;
         for (PopulationSizeType s=0; s<POPULATION_SIZE; s++) {
           if (g_speciesSizes[s] == 0) continue;
@@ -598,15 +615,6 @@ static bool makeNextGen(GenerationType g, bool allowPrint) {
             (g_bots[b].species == selectedSpecies) && 
             ((randomSpeciesBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[randomSpeciesBest].rawFitness))
           ) randomSpeciesBest = b;
-        }
-
-        // get best from childs species
-        PopulationSizeType childSpeciesBest = INVALID_POPULATION_IDX;
-        for (PopulationSizeType b = 0; b < POPULATION_SIZE; b++) {
-          if (
-            (g_bots[b].species == g_children[c].species) && 
-            ((childSpeciesBest == INVALID_POPULATION_IDX) || (g_bots[b].rawFitness > g_bots[childSpeciesBest].rawFitness))
-          ) childSpeciesBest = b;
         }
 
         PopulationSizeType better = randomSpeciesBest;
